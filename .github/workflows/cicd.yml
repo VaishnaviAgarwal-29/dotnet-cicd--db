@@ -1,1 +1,100 @@
+name: CICD
 
+on:
+  workflow_dispatch:
+    inputs:
+      app_id:
+        description: 'ID from deploy_config table'
+        required: true
+        default: '1'
+  push:
+    branches: [ main ]
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore MyApp.csproj
+
+      - name: Build
+        run: dotnet build MyApp.csproj -c Release --no-restore
+
+      - name: Publish
+        run: dotnet publish MyApp.csproj -c Release -o ./publish --no-build
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: webapp
+          path: ./publish
+
+  cd:
+    needs: ci
+    runs-on: self-hosted
+    env:
+      DB_SERVER: ${{ secrets.DB_SERVER }}
+      DB_NAME: ${{ secrets.DB_NAME }}
+      DB_USER: ${{ secrets.DB_USER }}
+      DB_PASS: ${{ secrets.DB_PASS }}
+      APP_ID: ${{ github.event.inputs.app_id || '1' }}
+    steps:
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: webapp
+          path: ./artifact
+
+      - name: Read Config from MySQL & Deploy to IIS
+        shell: powershell
+        run: |
+          Import-Module SimplySql
+          Import-Module WebAdministration
+
+          # 1. Connect to local MySQL and fetch config
+          $connStr = "Server=$env:DB_SERVER;Database=$env:DB_NAME;Uid=$env:DB_USER;Pwd=$env:DB_PASS;"
+          Open-MySqlConnection -ConnectionString $connStr
+          $config = Invoke-SqlQuery -Query "SELECT site_name, port_no, deploy_path FROM deploy_config WHERE id = $env:APP_ID LIMIT 1;"
+          Close-SqlConnection
+
+          if (-not $config) {
+            throw "No row found in deploy_config for id = $env:APP_ID"
+          }
+
+          $siteName   = $config.site_name
+          $portNo     = $config.port_no
+          $deployPath = $config.deploy_path
+
+          Write-Host "Deploying to Site: $siteName | Port: $portNo | Path: $deployPath"
+
+          # 2. Ensure target folder exists
+          if (-not (Test-Path $deployPath)) {
+            New-Item -ItemType Directory -Path $deployPath -Force | Out-Null
+          }
+
+          # 3. Stop IIS site if already exists (avoid locked DLLs)
+          if (Test-Path "IIS:\Sites\$siteName") {
+            Stop-Website -Name $siteName -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+          }
+
+          # 4. Copy published files
+          Copy-Item -Path ".\artifact\*" -Destination $deployPath -Recurse -Force
+
+          # 5. Create or update IIS Site & start it
+          if (-not (Test-Path "IIS:\Sites\$siteName")) {
+            New-Website -Name $siteName -PhysicalPath $deployPath -Port $portNo -Force
+          } else {
+            Set-ItemProperty "IIS:\Sites\$siteName" -Name physicalPath -Value $deployPath
+          }
+
+          Start-Website -Name $siteName
+          Write-Host "Deployment completed successfully for $siteName on port $portNo!"
