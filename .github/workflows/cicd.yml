@@ -21,6 +21,7 @@ on:
         options:
           - 'ICICIDEMO'
           - 'APP1'
+          - 'PROJECT2SITE'
           - 'Default Web Site'
 
 jobs:
