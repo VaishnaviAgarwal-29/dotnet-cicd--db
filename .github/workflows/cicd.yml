@@ -3,12 +3,24 @@ name: CICD
 on:
   workflow_dispatch:
     inputs:
-      app_id:
-        description: 'ID from deploy_config table'
+      project_path:
+        description: 'Select Project (.csproj) to Build & Deploy'
         required: true
-        default: '1'
-  push:
-    branches: [ main ]
+        type: choice
+        default: 'MyApp.csproj'
+        options:
+          - 'MyApp.csproj'
+          # Future mein aur projects add karein toh neeche likh dein:
+          # - 'SecondApp/SecondApp.csproj'
+      iis_site:
+        description: 'Select Target IIS Site'
+        required: true
+        type: choice
+        default: 'ICICIDEMO'
+        options:
+          - 'ICICIDEMO'
+          - 'APP1'
+          - 'Default Web Site'
 
 jobs:
   ci:
@@ -23,13 +35,13 @@ jobs:
           dotnet-version: '8.0.x'
 
       - name: Restore dependencies
-        run: dotnet restore MyApp.csproj
+        run: dotnet restore "${{ github.event.inputs.project_path }}"
 
       - name: Build
-        run: dotnet build MyApp.csproj -c Release --no-restore
+        run: dotnet build "${{ github.event.inputs.project_path }}" -c Release --no-restore
 
       - name: Publish
-        run: dotnet publish MyApp.csproj -c Release -o ./publish --no-build
+        run: dotnet publish "${{ github.event.inputs.project_path }}" -c Release -o ./publish --no-build
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -45,7 +57,7 @@ jobs:
       DB_NAME: ${{ secrets.DB_NAME }}
       DB_USER: ${{ secrets.DB_USER }}
       DB_PASS: ${{ secrets.DB_PASS }}
-      APP_ID: ${{ github.event.inputs.app_id || '1' }}
+      SELECTED_SITE: ${{ github.event.inputs.iis_site }}
     steps:
       - name: Download artifact
         uses: actions/download-artifact@v4
@@ -59,28 +71,28 @@ jobs:
           Import-Module SimplySql
           Import-Module WebAdministration
 
-          # 1. Connect to local MySQL and fetch config
+          # 1. Selected IIS Site ke naam se MySQL mein config search karein
           $connStr = "Server=$env:DB_SERVER;Database=$env:DB_NAME;Uid=$env:DB_USER;Pwd=$env:DB_PASS;"
           Open-MySqlConnection -ConnectionString $connStr
-          $config = Invoke-SqlQuery -Query "SELECT site_name, port_no, deploy_path FROM deploy_config WHERE id = $env:APP_ID LIMIT 1;"
+          $config = Invoke-SqlQuery -Query "SELECT site_name, port_no, deploy_path FROM deploy_config WHERE site_name = '$env:SELECTED_SITE' LIMIT 1;"
           Close-SqlConnection
 
           if (-not $config) {
-            throw "No row found in deploy_config for id = $env:APP_ID"
+            throw "No row found in deploy_config for site_name = '$env:SELECTED_SITE'"
           }
 
           $siteName   = $config.site_name
           $portNo     = $config.port_no
           $deployPath = $config.deploy_path
 
-          Write-Host "Deploying to Site: $siteName | Port: $portNo | Path: $deployPath"
+          Write-Host "Deploying $($env:SELECTED_SITE) to Path: $deployPath on Port: $portNo"
 
           # 2. Ensure target folder exists
           if (-not (Test-Path $deployPath)) {
             New-Item -ItemType Directory -Path $deployPath -Force | Out-Null
           }
 
-          # 3. Stop IIS site if already exists (avoid locked DLLs)
+          # 3. Stop IIS site & AppPool if already exists (avoid locked DLLs)
           if (Test-Path "IIS:\Sites\$siteName") {
             Stop-Website -Name $siteName -ErrorAction SilentlyContinue
             Start-Sleep -Seconds 2
