@@ -10,6 +10,7 @@ on:
         default: 'MyApp.csproj'
         options:
           - 'MyApp.csproj'
+          - 'Project2.csproj'
           # Future mein aur projects add karein toh neeche likh dein:
           # - 'SecondApp/SecondApp.csproj'
       iis_site:
